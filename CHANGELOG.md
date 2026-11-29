@@ -23,6 +23,9 @@
 
 ### 新增
 - 9110 静态阅读器页面服务（`web-server.js`，PM2 `captive-web` 托管）
+- 一键启动脚本 `start-captive.bat`：按「关热点 → node 绑 53/443 → 再开热点」的正确顺序
+  拉起整套劫持（顺序错了 Windows ICS 的 DNS 代理会抢走 UDP 53），并自动做四项验证；
+  配套 `stop-hotspot-soft.ps1` 用 WinRT API 软关热点，全程不需要管理员权限
 - 全屏 iframe 隐形跳转：`t<端口>-<主机>` 跳转子域按 SNI 反代回原站，并剥掉
   `X-Frame-Options` / CSP `frame-ancestors`，解决 https 页面嵌 http 目标的混合内容拦截
 - 跳转 HTML 中注入的 `window.__WS_PORT__` 改写为 `443`，WebSocket 升级经 443 反代、
