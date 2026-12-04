@@ -1,4 +1,4 @@
-# Verify the captive chain: ports, hotspot gateway, DNS hijack, HTTPS page
+# Verify the captive chain: ports, hotspot gateway, reader 9110, DNS hijack, HTTPS page
 $ok = $true
 
 $dns = (Get-NetUDPEndpoint -LocalPort 53 -ErrorAction SilentlyContinue).OwningProcess | Select-Object -Unique
@@ -17,6 +17,14 @@ if ($ip) {
   Write-Host ("  [OK] hotspot gateway " + ($ip -join ','))
 } else {
   Write-Host "  [!!] hotspot adapter not ready"
+  $ok = $false
+}
+
+$code = & curl.exe -s -o NUL -w "%{http_code}" --max-time 5 "http://127.0.0.1:9110/" 2>$null
+if ($code -eq '200') {
+  Write-Host "  [OK] reader 9110 is up"
+} else {
+  Write-Host ("  [!!] reader 9110 down (code " + $code + "), run ensure-web.ps1")
   $ok = $false
 }
 

@@ -23,6 +23,10 @@
 
 ### 新增
 - 9110 静态阅读器页面服务（`web-server.js`，PM2 `captive-web` 托管）
+- 9110 服务自愈 `ensure-web.ps1`：PM2 守护进程重启后 `captive-web` 会从空列表里消失
+  （历史上已丢过多次，导致 HTTPS 443 劫持无上游可转发），该脚本检测到缺失或
+  9110 无响应时自动拉起并 `pm2 save` 持久化；已挂进登录自启 `autostart-task.ps1`
+  和一键脚本 `start-captive.bat` 的第一步，`verify-captive.ps1` 同步新增 9110 直检项
 - 一键启动脚本 `start-captive.bat`：按「关热点 → node 绑 53/443 → 再开热点」的正确顺序
   拉起整套劫持（顺序错了 Windows ICS 的 DNS 代理会抢走 UDP 53），并自动做四项验证；
   配套 `stop-hotspot-soft.ps1` 用 WinRT API 软关热点，全程不需要管理员权限

@@ -16,7 +16,9 @@ try {
 # Give the network stack a moment after logon before starting the hotspot
 Start-Sleep -Seconds 15
 
-foreach ($f in @('stop-hotspot-soft.ps1', 'kill-hijack.ps1')) {
+# Reader first (9110 must be up before the hijack proxies to it), then
+# release UDP 53 and clear any stale hijack process.
+foreach ($f in @('ensure-web.ps1', 'stop-hotspot-soft.ps1', 'kill-hijack.ps1')) {
   & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root $f) 2>&1 | Add-Content -Path $log
 }
 
