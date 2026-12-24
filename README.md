@@ -124,6 +124,12 @@ const CONFIG = {
 };
 ```
 
+可选字段：
+
+- `readerHosts` — 命中这些 Host 时忽略原路径，统一改写成 `/` 转发到阅读器（例如把班级资料下载域名 `bj.download.cycore.cn` 导向阅读器首页）
+- `downloadHosts` — 命中时只记录完整 URL 并返回 404，用于排查下载地址（命中时优先于 `readerHosts`）
+- `logForwardedQueries` — 设为 `true` 时把未拦截的 DNS 查询也写入日志，用于定位设备访问的域名；排查完应关掉，否则日志增长很快
+
 ### 添加拦截域名
 
 在 `interceptDomains` 数组中添加，子域名自动匹配：
@@ -145,8 +151,8 @@ interceptDomains: [
 
 ```
 阅读器里点击隐藏入口
-  └─ 页面把 http://192-168-40-90.nip.io:9001/business/ 改写成
-     https://t9001-192-168-40-90--nip--io.spark.changyan.com/business/
+  └─ 页面把 http://192-168-40-73.nip.io:9001/business/ 改写成
+     https://t9001-192-168-40-73--nip--io.spark.changyan.com/business/
      └─ Captive 按 SNI 解析：t<端口>-<主机（点换成两个减号）>.spark.changyan.com
         └─ 反代到 http://<主机>:<端口>，并剥掉 X-Frame-Options / CSP frame-ancestors
 ```
@@ -219,6 +225,15 @@ Get-Service -Name SharedAccess
 ### 后端不可用（502）
 
 ClassIntra 或其他后端服务必须在 `localhost:9110` 上运行。请先启动 ClassIntra 再启动 Captive。
+
+### 80 端口文件分发
+
+`hotspot-redirect.js` 同时在 TCP 80 上提供静态下载服务，只接受回环地址与热点子网（`192.168.137.0/24`）的请求：
+
+- `GET /` 或 `GET /_list` — 列出 `downloads/` 目录里的文件（`GET /?json=1` 返回文件名 JSON 数组）
+- `GET /d/<文件名>` — 以附件（`Content-Disposition: attachment`）形式返回文件
+
+该服务不是透明代理：热点内设备直接访问其他 HTTP 站点时也会落到本机 80 端口。因此「把下载域名劫持到阅读器」只对能手动接受证书警告的浏览器/WebView 生效，App 内严格 TLS 的下载仍会失败（证书不受信任）。
 
 ## 相关项目
 

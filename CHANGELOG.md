@@ -37,6 +37,13 @@
 - 阅读器加载完成后自动刷新一次：绕开 WebView/代理缓存拿到最新页面与远端配置。
   只刷一次（URL 带 `_auto=1` 防死循环），已点进目标站、抽屉打开或用户已开始
   交互时自动放弃，不打断使用
+- `web-server.js` 支持 `reader.config.json`（`html` / `site` / `sitePort`）：`site` 为
+  `auto` 时按本机 LAN IP 生成 `http://<ip>.nip.io:<port>` 跳转站点，多台机器共用同一份
+  Syncthing 同步的 `index.html`，不必改阅读器文件
+- 8i（八班）部署包 `deploy/8i/`：沿用计划任务 + watchdog，但健康检查改用 `netstat`
+  （计划任务会话里 `Get-CimInstance` / `Get-NetTCPConnection` / `TcpClient` 都会假失败），
+  启动逻辑整体移到 `start-captive.ps1`（bat 里 `call :label` + `exit /b` 会提前结束整个批处理）
+- 下载域名改写与 80 端口文件分发：`readerHosts` 把 `bj.download.cycore.cn` 等下载域名的任意路径改写成 `/` 转发到阅读器首页；TCP 80 提供 `downloads/` 列表与附件下载（仅限回环与热点子网），`?json=1` 供阅读器轮询；`logForwardedQueries` 默认关闭，排查时再打开未命中查询日志
 
 ### 修复
 - 阅读器跳转在切网后失效：点击时先探测是否仍在热点内——在则走跳转子域全屏 iframe，

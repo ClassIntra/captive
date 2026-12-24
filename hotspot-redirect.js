@@ -22,7 +22,13 @@ const path = require('path');
 // ============================================================
 const CONFIG = {
   // 支持多个域名拦截
-  interceptDomains: ['spark.changyan.com', 'ai.changyan.com', 'www.wjx.cn'],
+  interceptDomains: ['spark.changyan.com', 'ai.changyan.com', 'www.wjx.cn', 'download.cycore.cn', 'bj.download.cycore.cn'],
+  // 命中这些 Host 时：不按原路径转发，一律改写成 /，即直接回阅读器首页
+  readerHosts: ['bj.download.cycore.cn'],
+  // 下载劫持（按路径返回 ./downloads 里的文件；命中时优先于 readerHosts）
+  downloadHosts: [],
+  // 把未命中的 DNS 查询也写日志（排查设备在访问哪些域名用；日常关闭，否则日志增长很快）
+  logForwardedQueries: false,
   hotspotIP: '192.168.137.1',
   dnsPort: 53,
   httpsPort: 443,
@@ -159,6 +165,10 @@ function createDNSServer() {
           }
         });
       } else {
+        // 可选：未命中劫持的查询也记一笔，排查"设备到底在访问哪些域名"用（比如定位下载地址）
+        if (CONFIG.logForwardedQueries) {
+          console.log(`[DNS] FWD  ${name}  (from ${rinfo.address})`);
+        }
         // Forward to upstream DNS
         const upstreamSocket = dgram.createSocket('udp4');
         const timeout = setTimeout(() => {
@@ -212,8 +222,8 @@ function createDNSServer() {
 // 全屏 iframe 跳转子域：阅读器页面（https）用 iframe 打开跳转目标时，
 // http 目标直接嵌会被浏览器当混合内容拦掉，于是统一改写成
 //   https://t<端口>-<主机名里的点换成两个减号>.spark.changyan.com
-// 例：http://192-168-40-90.nip.io:9001/x
-//   → https://t9001-192-168-40-90--nip--io.spark.changyan.com/x
+// 例：http://192-168-40-73.nip.io:9001/x
+//   → https://t9001-192-168-40-73--nip--io.spark.changyan.com/x
 // 本服务按 SNI 解析回 http://<主机>:<端口> 反代，并剥掉目标站的
 // X-Frame-Options / CSP frame-ancestors，iframe 才能全屏嵌入。
 // （与 index.html 里的 jumpFrameUrl() 约定一致，改动需两边同步）
@@ -271,12 +281,27 @@ function createHTTPSProxy() {
   }
 
   const proxy = https.createServer(tlsOptions, (clientReq, clientRes) => {
+    // 下载域名：这里只记录完整 URL（排查/替换用），暂不代理上游
+    const reqHost = String(clientReq.headers.host || '').split(':')[0].toLowerCase();
+    const isDownloadHost = CONFIG.downloadHosts.some(h => reqHost === h || reqHost.endsWith('.' + h));
+    if (isDownloadHost) {
+      console.log(`[DL] ${clientReq.method} ${reqHost}${clientReq.url}  (from ${clientReq.socket.remoteAddress})  ua=${clientReq.headers['user-agent'] || '-'}`);
+      let responded = false;
+      const reply = (code, body) => { if (responded) return; responded = true; clientRes.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8' }); clientRes.end(body); };
+      if (!clientRes.headersSent) reply(404, 'not found');
+      return;
+    }
     // SNI 决定上游：t<端口>-<主机> 子域 → 原跳转目标；其余 → 阅读器后端
+    const isReaderHost = CONFIG.readerHosts.some(h => reqHost === h || reqHost.endsWith('.' + h));
+    const proxyPath = isReaderHost ? '/' : clientReq.url;
+    if (isReaderHost) {
+      console.log(`[READER] ${clientReq.method} https://${reqHost}${clientReq.url} -> 阅读器 /  (from ${clientReq.socket.remoteAddress})  ua=${clientReq.headers['user-agent'] || '-'}`);
+    }
     const jump = parseJumpServername(clientReq.socket.servername);
     const options = {
       hostname: jump ? jump.host : CONFIG.targetHost,
       port: jump ? jump.port : CONFIG.targetPort,
-      path: clientReq.url,
+      path: proxyPath,
       method: clientReq.method,
       headers: {
         ...clientReq.headers,
@@ -497,8 +522,88 @@ function main() {
   });
 
   const httpsProxy = createHTTPSProxy();
+  // TLS 握手失败也记录：能看出设备是否拒绝我们的自签证书（以及它要访问的 SNI）
+  httpsProxy.on('tlsClientError', (err, tlsSocket) => {
+    console.log(`[TLS-FAIL] sni=${tlsSocket && tlsSocket.servername || '-'}  ${err && err.message}  (from ${tlsSocket && tlsSocket.remoteAddress || '?'})`);
+  });
   httpsProxy.listen(CONFIG.httpsPort, '0.0.0.0', () => {
     console.log(`[HTTPS] Bound 0.0.0.0:${CONFIG.httpsPort}`);
+  });
+
+  // 80 端口：静态下载服务——downloads/ 目录下的文件按路径返回，
+  // 带 Content-Disposition: attachment，让 WebView/下载器把文件存到设备
+  //（下载入口放在阅读器页面里，走 http 明文、不碰证书）。
+  // 注意：该服务监听 0.0.0.0:80 且对所有 Host 生效，所以任何设备访问本机
+  // 80 端口的任意 HTTP 站点都会看到 downloads 列表（不是透明代理）。
+  const DOWNLOAD_DIR = path.join(__dirname, 'downloads');
+  let dlCache = { mtime: null, list: [] };
+  function listDownloads() {
+    try {
+      const st = fs.statSync(DOWNLOAD_DIR);
+      if (!dlCache || dlCache.mtime !== st.mtimeMs) {
+        dlCache = { mtime: st.mtimeMs, list: fs.readdirSync(DOWNLOAD_DIR).filter(f => !f.startsWith('.')) };
+      }
+      return dlCache.list;
+    } catch (e) { return []; }
+  }
+  const httpDL = http.createServer((req, res) => {
+    // 只处理回环与热点子网（192.168.137.0/24）来的请求，其他来源一律 403
+    const remote = String(req.socket.remoteAddress || '');
+    if (!/^(::1|127\.|::ffff:127\.|192\.168\.137\.|::ffff:192\.168\.137\.)/.test(remote)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('forbidden');
+      return;
+    }
+    const u = new URL(req.url, 'http://x');
+    console.log(`[HTTP80] ${req.method} ${req.url}  (from ${req.socket.remoteAddress})  ua=${req.headers['user-agent'] || '-'}`);
+    // 列表：直接回一个可点的小页面（调试用）；?json=1 返回 JSON 供阅读器轮询
+    if (u.pathname === '/' || u.pathname === '/_list') {
+      const files = listDownloads();
+      if (u.searchParams.get('json') === '1') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(files));
+        return;
+      }
+      const body = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>downloads</title></head><body><h3>downloads (' + files.length + ')</h3><ul>' +
+        files.map(f => `<li><a href="/d/${encodeURIComponent(f)}">${f}</a></li>`).join('') + '</ul></body></html>';
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(body);
+      return;
+    }
+    // 文件：/d/<名字> → 以附件形式返回
+    if (u.pathname.startsWith('/d/')) {
+      const name = decodeURIComponent(u.pathname.slice(3));
+      // 禁目录穿越：只允许 downloads/ 下的直接文件名
+      if (/[\\/]|\.\./.test(name) || name.startsWith('.')) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('bad name'); return;
+      }
+      const fp = path.join(DOWNLOAD_DIR, name);
+      fs.readFile(fp, (err, data) => {
+        if (err) {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('not found'); return;
+        }
+        // 按扩展名给 MIME，二进制（apk/zip）一律 octet-stream，避免被当 html 打开
+        const MIME = { '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.pdf': 'application/pdf' };
+        const ext = path.extname(name).toLowerCase();
+        const type = MIME[ext] || 'application/octet-stream';
+        res.writeHead(200, {
+          'Content-Type': type,
+          'Content-Length': data.length,
+          'Content-Disposition': `attachment; filename="${encodeURIComponent(name)}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(data);
+      });
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('not found');
+  });
+  httpDL.on('error', (err) => {
+    console.error(`[HTTP80] listen failed: ${err.message}`);
+  });
+  httpDL.listen(80, '0.0.0.0', () => {
+    console.log('[HTTP80] Bound 0.0.0.0:80  (download server, files in ./downloads)');
   });
 
   console.log('');
