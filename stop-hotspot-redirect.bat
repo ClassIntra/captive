@@ -1,5 +1,5 @@
 @echo off
-setlocal enabledelayedexpansion
+setlocal
 title Stop Hotspot Redirect Service
 echo.
 echo ================================================
@@ -26,43 +26,11 @@ echo   [OK] Watchdog stop signal created
 schtasks /end /tn "IR_Hotspot_Redirect" >nul 2>&1
 schtasks /end /tn "IR_Hotspot_Redirect_Recovery" >nul 2>&1
 
-:: Find node.exe processes running hotspot-redirect.js
-:: WMIC returns lines like "ProcessId=12345"
-set "KILLED="
-for /f "tokens=2 delims==" %%a in ('wmic process where "commandline like '%%hotspot-redirect.js%%' and name='node.exe'" get processid /value 2^>nul') do (
-    set "PID=%%a"
-    if not "!PID!"=="" (
-        set "PID=!PID: =!"
-        if not "!PID!"=="" (
-            echo   Found node.exe PID !PID! (hotspot-redirect.js^)
-            echo   Sending graceful shutdown...
-
-            :: Graceful kill first (sends SIGTERM -> process.on('SIGTERM') handler)
-            taskkill /pid !PID! >nul 2>&1
-            if !errorlevel! neq 0 (
-                :: Force kill if graceful fails
-                echo   Graceful shutdown failed, force killing...
-                taskkill /f /pid !PID! >nul 2>&1
-            )
-
-            :: Wait a moment for process to exit
-            powershell.exe -NoProfile -Command "Start-Sleep -Seconds 2"
-
-            :: Verify it's gone
-            tasklist /fi "pid eq !PID!" 2>nul | findstr "!PID!" >nul 2>&1
-            if !errorlevel! neq 0 (
-                echo   [OK] Process PID !PID! stopped
-            ) else (
-                echo   [WARN] Process PID !PID! may still be running
-            )
-            set "KILLED=1"
-        )
-    )
-)
-
-if not defined KILLED (
-    echo   [INFO] No running hotspot-redirect.js process found
-)
+:: FIXED 2026-09-30. The previous wmic-based kill never worked: wmic emits
+:: CRCRLF, so the captured PID carried a trailing CR and
+:: "taskkill /pid <pid><CR>" matched no process. The service kept running
+:: while the script reported success. PowerShell avoids that trap.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$p=@(Get-CimInstance Win32_Process -Filter \"name='node.exe'\" | Where-Object { $_.CommandLine -like '*hotspot-redirect.js*' }); if($p.Count -eq 0){ Write-Host '  [INFO] No running hotspot-redirect.js process found' } else { foreach($x in $p){ Write-Host ('  [OK] Stopping node.exe PID ' + $x.ProcessId); Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue } }"
 
 :: Remove stale PID file if exists
 if exist "%~dp0service.pid" (
@@ -85,8 +53,10 @@ echo ================================================
 echo   Service stopped.
 echo ================================================
 echo.
-echo   To restart: run start-hotspot-redirect.bat (as admin)
-echo   To re-enable auto-start: already installed,
-echo       will auto-start on next system boot.
+echo   NOTE: boot auto-start is still installed, so the service
+echo   WILL come back on the next system restart.
+echo   To remove auto-start too, run uninstall-auto-start.bat (as admin).
+echo.
+echo   To restart now: run start-hotspot-redirect.bat (as admin)
 echo.
 pause

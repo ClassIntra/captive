@@ -14,6 +14,15 @@ service.pid
 certs/*.pem
 certs/*.key
 certs/*.crt
+certs/*.srl
+# 备份目录同样含私钥，必须排除（certs/*.pem 不会匹配子目录，否则会漏）
+certs/backup-*/
+
+# 80 端口文件分发目录（运行时内容）
+downloads/
+
+# 本地工具配置
+.opencode/
 
 # OS
 Thumbs.db
