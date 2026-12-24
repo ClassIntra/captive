@@ -32,9 +32,9 @@ function Write-HotspotWatchdogLog {
 function Get-OwnerOfPort {
     param([int]$Port, [string]$Proto)
     if ($Proto -eq 'tcp') {
-        $lines = netstat.exe -ano -p tcp 2>$null | Select-String ("[:.]" + $Port + "\s") | Select-String "\sLISTENING\s"
+        $lines = netstat.exe -ano -p tcp 2>$null | Select-String ("[:.]" + $Port + "\s") | Where-Object { $_.Line -match "\sLISTENING\s" } | ForEach-Object { $_.Line }
     } else {
-        $lines = netstat.exe -ano -p udp 2>$null | Select-String ("[:.]" + $Port + "\s")
+        $lines = netstat.exe -ano -p udp 2>$null | Select-String ("[:.]" + $Port + "\s") | ForEach-Object { $_.Line }
     }
     foreach ($line in $lines) {
         $parts = ($line.Trim() -split '\s+')
