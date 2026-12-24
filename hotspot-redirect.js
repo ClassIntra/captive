@@ -590,8 +590,13 @@ function main() {
 
   function isPlainResRequest(host, pathname) {
     const h = String(host || '').split(':')[0].trim().toLowerCase();
+    if (!RES_HOSTS.includes(h)) return false;
     const p = String(pathname || '').toLowerCase();
-    return RES_HOSTS.includes(h) && RES_PATH_PREFIXES.some(pre => p.startsWith(pre));
+    if (RES_PATH_PREFIXES.some(pre => p.startsWith(pre))) return true;
+    // 其他路径（如 /zx-container-client/…jpg）只要是媒体扩展名，也当资源处理
+    const raw = path.extname(p);
+    const ext = EXT_ALIAS[raw] || raw;
+    return Object.values(EXT_FAMILY).some(list => list.includes(ext));
   }
 
   function pickReplacement(pathname) {

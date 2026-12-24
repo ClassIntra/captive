@@ -241,7 +241,7 @@ ClassIntra 或其他后端服务必须在 `localhost:9110` 上运行。请先启
 （实测 Host `bj.download.cycore.cn`，路径 `/zhkt/…`、`/question/…`，UA 为 `Dalvik/2.1.0 … CB-C8hPro-STU`
 和 `okhttp/5.1.0`）。这类请求会落到本机 80 端口，是唯一能改内容的地方，因此 80 服务内置了替换：
 
-- 判定：Host 为 `bj.download.cycore.cn` / `download.cycore.cn`，且路径以 `/zhkt` 或 `/question` 开头（含 `/zhkt-mdm-service`、`/zhkt-beike`、`/zhkt-student`）
+- 判定：Host 为 `bj.download.cycore.cn` / `download.cycore.cn`，且路径以 `/zhkt` 或 `/question` 开头（含 `/zhkt-mdm-service`、`/zhkt-beike`、`/zhkt-student`）；其他路径只要扩展名是图片/视频/音频（如 `/zx-container-client/…jpg`）也按资源处理
 - 取值：优先 `downloads/_replace.<扩展名>`，其次 `downloads/` 里同名扩展名文件，最后按扩展名族回退（图片族、视频族、音频族）
 - 响应：按文件真实类型给 `Content-Type`，支持 `Range`（播放器和部分图库会带），日志打 `[RES] RES-hit …`
 - 443 端口同样生效：装了 Captive CA 的设备若走 https 请求同一批资源路径，也回替换文件，而不是回阅读器 HTML
