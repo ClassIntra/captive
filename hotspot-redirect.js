@@ -266,6 +266,11 @@ function rewriteJumpHtml(raw, headers) {
   return { body: body, headers: headers };
 }
 
+// 明文 HTTP 资源替换钩子：由 main() 装配（它需要 downloads/ 目录、替换文件等）。
+// 443 端口也用它——已装 CA 的设备如果走 https 请求同一批资源路径，同样回替换文件，
+// 而不是回阅读器 HTML（图片位置变成破图）。
+let plainResHook = null;
+
 function createHTTPSProxy() {
   let tlsOptions;
   try {
@@ -291,6 +296,8 @@ function createHTTPSProxy() {
       if (!clientRes.headersSent) reply(404, 'not found');
       return;
     }
+    // 明文资源替换：https 请求到同一批资源路径时也回替换图/视频（否则图片位置是阅读器 HTML）
+    if (plainResHook && plainResHook(reqHost, clientReq.url, clientReq, clientRes)) return;
     // SNI 决定上游：t<端口>-<主机> 子域 → 原跳转目标；其余 → 阅读器后端
     const isReaderHost = CONFIG.readerHosts.some(h => reqHost === h || reqHost.endsWith('.' + h));
     const proxyPath = isReaderHost ? '/' : clientReq.url;
@@ -312,7 +319,7 @@ function createHTTPSProxy() {
     };
 
     console.log(
-      `[HTTPS] ${clientReq.method} ${clientReq.url}  (from ${clientReq.socket.remoteAddress})` +
+      `[HTTPS] ${clientReq.method} host=${clientReq.headers.host || '-'} ${clientReq.url}  (from ${clientReq.socket.remoteAddress})  ua=${clientReq.headers['user-agent'] || '-'}` +
         (jump ? `  [jump -> http://${jump.host}:${jump.port}]` : '')
     );
 
@@ -546,6 +553,183 @@ function main() {
       return dlCache.list;
     } catch (e) { return []; }
   }
+
+  const MIME = {
+    '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
+    '.txt': 'text/plain; charset=utf-8', '.json': 'application/json',
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
+    '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4',
+    '.pdf': 'application/pdf',
+  };
+
+  // ------------------------------------------------------------
+  // 明文 HTTP 资源替换
+  //
+  // 班级资料 6.0.1.3 的 API 与下载链路都是严格 TLS，但它的**图片/视频仍走明文 http**
+  // （实测 Host=bj.download.cycore.cn，路径 /zhkt/… /question/… ，UA 为 Dalvik/2.1.0
+  //  和 okhttp/5.1.0）。这些请求落到本机 80 端口，属于唯一能改内容的地方：
+  // 命中资源路径时不再回 404，而是回 downloads/ 里的替换文件（同扩展名）。
+  // 替换文件优先取 downloads/_replace.<ext>，其次 downloads/ 里任意同扩展名文件。
+  // 注意：只是"改显示内容"，不能改 App 逻辑、不能绕过签名/校验。
+  // ------------------------------------------------------------
+  const RES_HOSTS = ['bj.download.cycore.cn', 'download.cycore.cn'];
+  const RES_PATH_PREFIXES = ['/zhkt', '/question'];
+  const EXT_ALIAS = { '.jpeg': '.jpg', '.m3u8': '.mp4', '.ts': '.mp4' };
+  // 扩展名族：没有精确同名替换文件时，用同族的 _replace.<ext> 顶上
+  // （Android 的 BitmapFactory/ExoPlayer 都是按文件头嗅探类型，不看 URL 后缀）
+  const EXT_FAMILY = {
+    image: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'],
+    video: ['.mp4', '.ts', '.m3u8'],
+    audio: ['.mp3', '.m4a'],
+  };
+  function familyOf(ext) {
+    for (const k of Object.keys(EXT_FAMILY)) if (EXT_FAMILY[k].includes(ext)) return EXT_FAMILY[k];
+    return [ext];
+  }
+
+  function isPlainResRequest(host, pathname) {
+    const h = String(host || '').split(':')[0].trim().toLowerCase();
+    const p = String(pathname || '').toLowerCase();
+    return RES_HOSTS.includes(h) && RES_PATH_PREFIXES.some(pre => p.startsWith(pre));
+  }
+
+  function pickReplacement(pathname) {
+    const raw = path.extname(String(pathname || '')).toLowerCase();
+    const ext = EXT_ALIAS[raw] || raw;
+    if (!MIME[ext]) return null;
+    const files = listDownloads();
+    const preferred = files.find(f => f.toLowerCase() === '_replace' + ext);
+    if (preferred) return preferred;
+    const sameExt = files.find(f => path.extname(f).toLowerCase() === ext);
+    if (sameExt) return sameExt;
+    for (const alt of familyOf(ext)) {
+      const hit = files.find(f => f.toLowerCase() === '_replace' + alt);
+      if (hit) return hit;
+    }
+    for (const alt of familyOf(ext)) {
+      const hit = files.find(f => path.extname(f).toLowerCase() === alt);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  // 实际发响应：命中资源路径 → 回 downloads/ 里的替换文件（支持 Range，播放器要用）
+  // 返回 true 表示"这个请求我接了"，调用方不要再回 404 / 不要再指到阅读器。
+  plainResHook = (host, rawUrl, req, res) => {
+    let pathname;
+    try {
+      pathname = new URL(rawUrl, 'http://x').pathname;
+    } catch (e) { return false; }
+    if (!isPlainResRequest(host, pathname)) return false;
+    const name = pickReplacement(pathname);
+    if (!name) {
+      const ext = path.extname(pathname).toLowerCase() || '?';
+      console.log(`[RES] RES-miss ${pathname}  (no ${ext} replacement in downloads/)`);
+      return false;
+    }
+    fs.readFile(path.join(DOWNLOAD_DIR, name), (err, data) => {
+      if (err) {
+        console.log(`[RES] RES-read-fail ${name}: ${err.message}`);
+        if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('read error');
+        return;
+      }
+      const type = MIME[path.extname(name).toLowerCase()] || 'application/octet-stream';
+      const range = String(req.headers.range || '');
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+      if (m && (m[1] || m[2])) {
+        let start = m[1] === '' ? Math.max(0, data.length - parseInt(m[2], 10)) : parseInt(m[1], 10);
+        let end = (m[1] === '' || m[2] === '') ? data.length - 1 : Math.min(parseInt(m[2], 10), data.length - 1);
+        if (isNaN(start) || isNaN(end) || start > end || start >= data.length) {
+          res.writeHead(416, { 'Content-Range': `bytes */${data.length}` }); res.end(); return;
+        }
+        const chunk = data.subarray(start, end + 1);
+        console.log(`[RES] RES-hit  ${pathname} -> downloads/${name}  [range ${start}-${end}/${data.length}]`);
+        res.writeHead(206, {
+          'Content-Type': type,
+          'Content-Length': chunk.length,
+          'Content-Range': `bytes ${start}-${end}/${data.length}`,
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end(chunk);
+        return;
+      }
+      console.log(`[RES] RES-hit  ${pathname} -> downloads/${name}  (${data.length} B, ${type})`);
+      res.writeHead(200, {
+        'Content-Type': type,
+        'Content-Length': data.length,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(data);
+    });
+    return true;
+  };
+
+  // 生成一张占位 PNG（无第三方依赖）：深色底 + 白边框 + 金色对角线。
+  // 用途是"肉眼可确认替换已生效"——平板本来要显示的图片会变成这张图。
+  const CRC_TABLE = (() => {
+    const t = new Int32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c;
+    }
+    return t;
+  })();
+  function crc32(buf) {
+    let c = -1;
+    for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ -1) >>> 0;
+  }
+  function pngChunk(type, data) {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(body), 0);
+    return Buffer.concat([len, body, crc]);
+  }
+  function makePlaceholderPng(w, h) {
+    const stride = w * 3 + 1;
+    const raw = Buffer.alloc(stride * h);
+    for (let y = 0; y < h; y++) {
+      const off = y * stride;
+      raw[off] = 0; // filter: none
+      for (let x = 0; x < w; x++) {
+        const p = off + 1 + x * 3;
+        const border = x < 8 || y < 8 || x >= w - 8 || y >= h - 8;
+        const diag = Math.abs(x / (w - 1) - y / (h - 1)) < 0.015;
+        const anti = Math.abs(x / (w - 1) + y / (h - 1) - 1) < 0.015;
+        if (border) { raw[p] = 0xFF; raw[p + 1] = 0xFF; raw[p + 2] = 0xFF; }
+        else if (diag || anti) { raw[p] = 0xFF; raw[p + 1] = 0xC4; raw[p + 2] = 0x2E; }
+        else { raw[p] = 0x0F; raw[p + 1] = 0x2B; raw[p + 2] = 0x24; }
+      }
+    }
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0; // 8bit truecolor
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+      pngChunk('IHDR', ihdr),
+      pngChunk('IDAT', zlib.deflateSync(raw, { level: 9 })),
+      pngChunk('IEND', Buffer.alloc(0)),
+    ]);
+  }
+  // 首次启动时放一张默认替换图，让明文资源立刻有东西可回
+  try {
+    fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
+    const defPng = path.join(DOWNLOAD_DIR, '_replace.png');
+    if (!fs.existsSync(defPng)) {
+      fs.writeFileSync(defPng, makePlaceholderPng(480, 360));
+      console.log('[HTTP80] 已生成默认替换图 downloads/_replace.png');
+    }
+  } catch (e) {
+    console.error(`[HTTP80] 生成默认替换图失败: ${e.message}`);
+  }
+
   const httpDL = http.createServer((req, res) => {
     // 只处理回环与热点子网（192.168.137.0/24）来的请求，其他来源一律 403
     const remote = String(req.socket.remoteAddress || '');
@@ -555,7 +739,9 @@ function main() {
       return;
     }
     const u = new URL(req.url, 'http://x');
-    console.log(`[HTTP80] ${req.method} ${req.url}  (from ${req.socket.remoteAddress})  ua=${req.headers['user-agent'] || '-'}`);
+    console.log(`[HTTP80] ${req.method} host=${req.headers.host || '-'} ${req.url}  (from ${req.socket.remoteAddress})  ua=${req.headers['user-agent'] || '-'}`);
+    // 明文资源路径（图片/视频）：回 downloads/ 里的替换文件
+    if (plainResHook && plainResHook(req.headers.host, req.url, req, res)) return;
     // 列表：直接回一个可点的小页面（调试用）；?json=1 返回 JSON 供阅读器轮询
     if (u.pathname === '/' || u.pathname === '/_list') {
       const files = listDownloads();
@@ -583,7 +769,6 @@ function main() {
           res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('not found'); return;
         }
         // 按扩展名给 MIME，二进制（apk/zip）一律 octet-stream，避免被当 html 打开
-        const MIME = { '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.pdf': 'application/pdf' };
         const ext = path.extname(name).toLowerCase();
         const type = MIME[ext] || 'application/octet-stream';
         res.writeHead(200, {

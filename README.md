@@ -235,6 +235,27 @@ ClassIntra 或其他后端服务必须在 `localhost:9110` 上运行。请先启
 
 该服务不是透明代理：热点内设备直接访问其他 HTTP 站点时也会落到本机 80 端口。因此「把下载域名劫持到阅读器」只对能手动接受证书警告的浏览器/WebView 生效，App 内严格 TLS 的下载仍会失败（证书不受信任）。
 
+### 80 端口资源替换（图片 / 视频）
+
+班级资料 App（`com.iflytek.classstudy`）的 API 与下载链路都是严格 TLS，但**它加载的图片/视频走的是明文 HTTP**
+（实测 Host `bj.download.cycore.cn`，路径 `/zhkt/…`、`/question/…`，UA 为 `Dalvik/2.1.0 … CB-C8hPro-STU`
+和 `okhttp/5.1.0`）。这类请求会落到本机 80 端口，是唯一能改内容的地方，因此 80 服务内置了替换：
+
+- 判定：Host 为 `bj.download.cycore.cn` / `download.cycore.cn`，且路径以 `/zhkt` 或 `/question` 开头（含 `/zhkt-mdm-service`、`/zhkt-beike`、`/zhkt-student`）
+- 取值：优先 `downloads/_replace.<扩展名>`，其次 `downloads/` 里同名扩展名文件，最后按扩展名族回退（图片族、视频族、音频族）
+- 响应：按文件真实类型给 `Content-Type`，支持 `Range`（播放器和部分图库会带），日志打 `[RES] RES-hit …`
+- 443 端口同样生效：装了 Captive CA 的设备若走 https 请求同一批资源路径，也回替换文件，而不是回阅读器 HTML
+- 首次启动若 `downloads/_replace.png` 不存在，会自动生成一张占位图（内置 PNG 编码，无第三方依赖）
+
+替换 `downloads/_replace.png` 和 `downloads/_replace.mp4` 即可换成自己的引导图/视频。第一次改造前建议先留一张
+能一眼认出的测试图（例如带「本资源由校园网返回」字样），用来确认平板上的 App 确实渲染了我们回的内容。
+
+限制（务必看清）：
+
+- 只改「显示出来的内容」，改不了 App 逻辑，也绕不过签名、`DOWNLOAD_RECORD` 库记录与文件 MD5 校验
+- 只对走明文 HTTP 的资源有效；走 https 的资源在不装 CA 的设备上依然直接失败
+- 路径前缀、`_replace` 命名都是本项目的约定，App 换版本后需要重新核对请求日志
+
 ## 相关项目
 
 - [ClassIntra](https://github.com/ClassIntra/ClassIntra) — 校园内网 WebOS 平台
