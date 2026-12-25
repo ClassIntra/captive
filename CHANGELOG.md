@@ -47,6 +47,14 @@
 - 80 端口资源替换补 `.flv`：加入 `MIME` 与 `EXT_FAMILY.video`，命中 `.flv` 时没有 `_replace.flv` 会回退到 `_replace.mp4`
 - 443 端口按 SNI 透传下载域名（`passthroughHosts`，默认 `bj.download.cycore.cn` / `download.cycore.cn`）：从 ClientHello 解析 SNI，命中即原样转发到真实 CDN（上游 DNS `223.5.5.5` 解析），不做 TLS 终止。现场平板装不了 CA，严格 TLS 的下载被本地证书拦截就是 `certificate unknown`、弹「资源预览失败」；透传后 HTTPS 资源能正常加载，80 端口明文资源替换继续生效
   - 2026-12-25 现场验证：平板（`192.168.137.129`）点开原图时日志为 `[PASS] bj.download.cycore.cn -> 117.66.33.167:443`，`bj.download` 的 `[TLS-FAIL]` 归零，原图正常显示、不再弹预览失败
+- 班级资料 App 6.0.1.3 逆向文档与脚本（`docs/classstudy/`、`tools/classstudy/`）：
+  - `unpack_dex.py` 从 SecNeo 壳 `classes.dex` 重建 dex1（6716 类）与 dex2（3165 类，业务类所在）
+  - `fsp-sign.js` 复现 `S-Auth-*` HMAC 签名、authType=1 的 RSA+AES 加密与响应解密；
+    `mock-api.js` 本地校验签名并模拟审核/权限/下载/MD5 接口
+  - `patch_smali.py` / `manifest_patch.py` 去掉 SecNeo 入口并打 6 个补丁（审核恒通过、文件 MD5
+    校验恒通过、后台 MD5 复查关闭、评论/分享恒允许），在本机打出并签名的实验 APK 未上平板实测
+  - 已确认 35 个接口全为 HTTPS 严格 TLS；平板无法卸载/重装/装 CA，改包因签名不一致与 SecNeo
+    完整性校验无法部署，现有劫持配置（spark/ai/wjx/cycore、`bj.download.cycore.cn`）保持不变
 
 ### 修复
 - 阅读器跳转在切网后失效：点击时先探测是否仍在热点内——在则走跳转子域全屏 iframe，

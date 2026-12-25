@@ -195,6 +195,8 @@ captive/
 ├── debug-start.bat              # 调试用简化启动
 ├── certs/                       # TLS 证书（已 gitignore）
 ├── logs/                        # 运行日志（已 gitignore）
+├── docs/classstudy/             # 班级资料 App 6.0.1.3 逆向/协议/补丁文档
+├── tools/classstudy/            # 去壳、签名复现、mock 服务端、smali 补丁脚本
 └── package.json
 ```
 
@@ -257,6 +259,18 @@ ClassIntra 或其他后端服务必须在 `localhost:9110` 上运行。请先启
 - 只改「显示出来的内容」，改不了 App 逻辑，也绕不过签名、`DOWNLOAD_RECORD` 库记录与文件 MD5 校验
 - 只对走明文 HTTP 的资源有效；走 https 的资源由 SNI 透传直连真实 CDN，能正常加载但**内容不可替换**（未装 CA 的设备上无法解密）
 - 路径前缀、`_replace` 命名都是本项目的约定，App 换版本后需要重新核对请求日志
+
+## 班级资料 App 逆向与协议文档
+
+对班级资料 App（`com.iflytek.classstudy` v6.0.1.3）的静态去壳、fsp shield 签名复现、
+本地校验补丁与 35 个接口清单整理在 [`docs/classstudy/`](docs/classstudy/README.md)，可复现脚本在
+[`tools/classstudy/`](tools/classstudy)：
+
+- 去壳/改包：`unpack_dex.py`、`patch_smali.py`、`manifest_patch.py`
+- 签名/加密与本地 mock：`fsp-sign.js`、`mock-api.js`
+- 结论：API 与文件下载均为严格 TLS；平板无 root/ADB 且装不了 CA，重签名 APK 也无法覆盖安装，
+  改包产物仅作静态分析/测试环境用途。现有 `interceptDomains` / `readerHosts` / `passthroughHosts`
+  劫持配置未做取消或收窄，现场仍依赖 80 端口明文图片/视频替换与 443 SNI 透传。
 
 ## 相关项目
 
