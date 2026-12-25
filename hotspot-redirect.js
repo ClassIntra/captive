@@ -2,7 +2,7 @@
  * Hotspot HTTPS Redirect Service
  *
  * Features:
- *   1. DNS server (UDP 53) — intercepts ClassStudy resource domains -> hotspot host IP
+ *   1. DNS server (UDP 53) — intercepts spark.changyan.com -> hotspot host IP
  *   2. HTTPS reverse proxy (TCP 443) — TLS termination -> localhost:9110
  *
  * Requires Administrator privileges (bind ports 53 and 443)
@@ -24,12 +24,9 @@ const path = require('path');
 // ============================================================
 const CONFIG = {
   // 支持多个域名拦截
-  // 只拦截班级资料（com.iflytek.classstudy）的资源域名；
-  // 不再劫持 spark.changyan.com / ai.changyan.com / www.wjx.cn
-  interceptDomains: ['download.cycore.cn', 'bj.download.cycore.cn'],
+  interceptDomains: ['spark.changyan.com', 'ai.changyan.com', 'www.wjx.cn', 'download.cycore.cn', 'bj.download.cycore.cn'],
   // 命中这些 Host 时：不按原路径转发，一律改写成 /，即直接回阅读器首页
-  // （班级资料资源域名走 443 透传，不在这里导阅读器）
-  readerHosts: [],
+  readerHosts: ['bj.download.cycore.cn'],
   // 下载劫持（按路径返回 ./downloads 里的文件；命中时优先于 readerHosts）
   downloadHosts: [],
   // 这些 Host 的 443 不做 TLS 终止，而是按 SNI 透传到真实服务器。
@@ -161,9 +158,8 @@ function createDNSServer() {
     try {
       const { name } = parseDNSName(msg, 12);
 
-      // 检查是否需要拦截；阅读器跳转子域 t<端口>-<主机>.spark.changyan.com 仍需解析到本机
-      // （只放行跳转子域，spark.changyan.com 主站不再劫持）
-      const shouldIntercept = JUMP_HOST_RE.test(name) || CONFIG.interceptDomains.some(domain =>
+      // 检查是否需要拦截
+      const shouldIntercept = CONFIG.interceptDomains.some(domain =>
         name === domain || name.endsWith('.' + domain)
       );
 
@@ -633,7 +629,7 @@ function main() {
       const sni = parseClientHelloSni(buf);
       if (sni === undefined) return; // ClientHello 还没收全
       cleanup();
-      if (sni && !JUMP_HOST_RE.test(sni) && isPassthroughHost(sni)) {
+      if (sni && isPassthroughHost(sni)) {
         socket.pause();
         resolvePassthroughIP(sni, (err, ip) => {
           if (err) {
@@ -695,7 +691,7 @@ function main() {
     '.txt': 'text/plain; charset=utf-8', '.json': 'application/json',
     '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
     '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
-    '.mp4': 'video/mp4', '.flv': 'video/x-flv', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4',
+    '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4',
     '.pdf': 'application/pdf',
   };
 
@@ -716,7 +712,7 @@ function main() {
   // （Android 的 BitmapFactory/ExoPlayer 都是按文件头嗅探类型，不看 URL 后缀）
   const EXT_FAMILY = {
     image: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'],
-    video: ['.mp4', '.flv', '.ts', '.m3u8'],
+    video: ['.mp4', '.ts', '.m3u8'],
     audio: ['.mp3', '.m4a'],
   };
   function familyOf(ext) {
@@ -939,11 +935,11 @@ function main() {
   console.log('');
   console.log('  Client steps:');
   console.log('  1. Connect to this PC hotspot');
-  console.log('  2. ClassStudy resource domains (80 replacement / 443 SNI passthrough):');
+  console.log('  2. Visit intercepted domains:');
   CONFIG.interceptDomains.forEach(domain => {
-    console.log(`     - ${domain}`);
+    console.log(`     https://${domain}`);
   });
-  console.log(`  3. Reader: http://${CONFIG.hotspotIP}:${CONFIG.targetPort}`);
+  console.log('  3. Accept the self-signed certificate warning');
   console.log('');
 }
 

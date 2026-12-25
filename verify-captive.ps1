@@ -1,5 +1,4 @@
-# Verify the captive chain: ports, hotspot gateway, reader 9110,
-# ClassStudy resource DNS hijack, 80 plaintext replacement, 443 SNI passthrough
+# Verify the captive chain: ports, hotspot gateway, reader 9110, DNS hijack, HTTPS page
 $ok = $true
 
 $dns = (Get-NetUDPEndpoint -LocalPort 53 -ErrorAction SilentlyContinue).OwningProcess | Select-Object -Unique
@@ -30,10 +29,10 @@ if ($code -eq '200') {
 }
 
 try {
-  $a = (Resolve-DnsName bj.download.cycore.cn -Server 192.168.137.1 -Type A -ErrorAction Stop |
+  $a = (Resolve-DnsName spark.changyan.com -Server 192.168.137.1 -Type A -ErrorAction Stop |
     Where-Object { $_.IPAddress }).IPAddress
   if ($a -contains '192.168.137.1') {
-    Write-Host "  [OK] DNS hijack active (bj.download.cycore.cn)"
+    Write-Host "  [OK] DNS hijack active"
   } else {
     Write-Host ("  [!!] DNS resolved to " + ($a -join ','))
     $ok = $false
@@ -43,19 +42,11 @@ try {
   $ok = $false
 }
 
-$code = & curl.exe -s -o NUL -w "%{http_code}" --max-time 5 -H "Host: bj.download.cycore.cn" "http://127.0.0.1/zhkt/a.jpg" 2>$null
-if ($code -eq '200') {
-  Write-Host "  [OK] HTTP 80 replacement active (bj.download.cycore.cn /zhkt/a.jpg -> 200)"
+$body = curl.exe -sk --max-time 10 "https://spark.changyan.com/" --resolve "spark.changyan.com:443:192.168.137.1" 2>$null
+if ($body -match 'autoRefreshOnce|jumpFrameUrl') {
+  Write-Host "  [OK] HTTPS 443 serves the reader page"
 } else {
-  Write-Host ("  [!!] HTTP 80 replacement failed (code " + $code + ")")
-  $ok = $false
-}
-
-$code = & curl.exe -s -o NUL -w "%{http_code}" --max-time 10 "https://bj.download.cycore.cn/" --resolve "bj.download.cycore.cn:443:192.168.137.1" 2>$null
-if ($code -match '^[1-5]\d\d$') {
-  Write-Host ("  [OK] HTTPS 443 SNI passthrough active (real CDN cert verified, code " + $code + ")")
-} else {
-  Write-Host ("  [!!] HTTPS 443 passthrough failed (code " + $code + ")")
+  Write-Host "  [!!] HTTPS 443 did not return the reader page"
   $ok = $false
 }
 

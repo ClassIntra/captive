@@ -4,42 +4,37 @@
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18.0.0-brightgreen.svg)](https://nodejs.org/)
 [![Windows](https://img.shields.io/badge/Platform-Windows_10%2F11-0078d4.svg)](https://www.microsoft.com/)
 
-> 校园热点 Captive Portal — 面向班级资料 App（ClassStudy）的资源域名拦截与 80 端口明文资源替换，配套 ClassIntra 本地阅读器，支持开机自启与自动恢复
+> 校园热点 Captive Portal — 拦截 DNS 将学生设备透明重定向到 ClassIntra，支持开机自启与自动恢复
 
 [ClassIntra](https://github.com/ClassIntra/ClassIntra) | [文档](https://classintra.github.io) | [QQ 群](http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=y_6ndZUGpNu6dTuvpI4U3NQDs5FtIzIx&authKey=Tb2h7C6Ppe2r2WPKpvqLw1xnzjET5sfWBE45XjSvKOSJagX2WkkTx1Pat2EbqshZ&noverify=0&group_code=1074276021)
 
 ## 简介
 
-Captive 是 [ClassIntra](https://github.com/ClassIntra/ClassIntra) 的配套工具，适用于校园热点场景。当前只针对 **班级资料 App（`com.iflytek.classstudy`）** 的资源域名：`bj.download.cycore.cn`、`download.cycore.cn`。
+Captive 是 [ClassIntra](https://github.com/ClassIntra/ClassIntra) 的配套工具，适用于校园热点场景。当学生设备连接到超脑的移动热点后，无需任何客户端配置，即可在 DNS 层自动将指定教育平台域名重定向到 ClassIntra 服务。
 
-**典型使用场景：** 教师在课堂上开启电脑热点，学生平板连接后，班级资料 App 里的图片/视频经本机 80 端口返回 `downloads/` 里的替换文件；HTTPS 资源按 SNI 透传直连真实 CDN，保证 App 正常预览。不再劫持 `spark.changyan.com`、`ai.changyan.com`、`www.wjx.cn`。
+**典型使用场景：** 教师在课堂上开启电脑热点，学生平板连接后，访问学科网、畅言智慧课堂等平台时自动跳转到 ClassIntra 内网平台。
 
 ## 工作原理
 
 ```
-学生设备（班级资料 App）
+学生设备（平板/手机）
   │
-  ├─ DNS 查询："bj.download.cycore.cn 的 IP 是什么？"
+  ├─ DNS 查询："spark.changyan.com 的 IP 是什么？"
   │  └─ Captive 拦截 → 返回 192.168.137.1（教师电脑热点 IP）
   │
-  ├─ 明文 HTTP 资源（图片/视频）→ 192.168.137.1:80
-  │  └─ 命中 /zhkt、/question 等资源路径 → 返回 downloads/ 里的替换文件
-  │
-  └─ HTTPS 资源 → 192.168.137.1:443
-     └─ 按 SNI 透传到真实 CDN（不终止 TLS，严格校验证书的 App 也能正常加载）
+  └─ HTTPS 请求发往 192.168.137.1:443
+     └─ Captive 终止 TLS → 转发明文 HTTP 到 localhost:9110（ClassIntra）
 ```
 
 教师电脑上运行两个服务：
 
-- **DNS 服务器**（UDP 53）— 只拦截班级资料的资源域名与阅读器 `t<端口>-<主机>` 跳转子域，返回热点 IP（`192.168.137.1`），其他查询正常转发到上游 DNS
-- **HTTP/HTTPS 代理**（80 / 443）— 80 端口做明文资源替换；443 端口对资源域名按 SNI 透传，其余（阅读器 / 跳转子域）用自签名证书终止 TLS 后转发到本地 9110
+- **DNS 服务器**（UDP 53）— 拦截配置的域名，返回热点 IP（`192.168.137.1`），其他查询正常转发到上游 DNS
+- **HTTPS 反向代理**（TCP 443）— 使用自签名证书终止 TLS，将请求透明转发到本地 ClassIntra 后端
 
 ## 功能特性
 
-- DNS 层域名拦截 — 学生设备零配置，只拦班级资料资源域名
-- 80 端口明文资源替换 — 图片/视频命中资源路径时回 `downloads/` 里的替换文件
-- 443 端口 SNI 透传 — 班级资料 HTTPS 资源直连真实 CDN，不依赖安装 CA
-- HTTPS 反向代理 + TLS 终止 — 阅读器与跳转子域
+- DNS 层域名拦截 — 学生设备零配置
+- HTTPS 反向代理 + TLS 终止
 - WebSocket 代理支持
 - 全屏 iframe 隐形跳转 — `t<端口>-<主机>` 跳转子域按 SNI 反代回原站，http 目标在 https 页面里也不受混合内容拦截
 - 开机自动启动（Windows 计划任务）
@@ -69,11 +64,10 @@ npm install
 
 ```bash
 # 方式一：PowerShell（管理员）
-# 资源域名本身走 SNI 透传不经本地证书；证书 SAN 供阅读器跳转子域和本地 9110 使用
-New-SelfSignedCertificate -DnsName "download.cycore.cn","*.download.cycore.cn","bj.download.cycore.cn","*.spark.changyan.com","localhost" -CertStoreLocation "Cert:\LocalMachine\My" -NotAfter (Get-Date).AddYears(5)
+New-SelfSignedCertificate -DnsName "spark.changyan.com","ai.changyan.com","www.wjx.cn" -CertStoreLocation "Cert:\LocalMachine\My" -NotAfter (Get-Date).AddYears(5)
 
 # 方式二：OpenSSL
-openssl req -x509 -newkey rsa:2048 -keyout certs/key.pem -out certs/cert.pem -days 1825 -nodes -subj "/CN=download.cycore.cn" -addext "subjectAltName=DNS:download.cycore.cn,DNS:*.download.cycore.cn,DNS:bj.download.cycore.cn,DNS:*.spark.changyan.com,DNS:localhost"
+openssl req -x509 -newkey rsa:2048 -keyout certs/key.pem -out certs/cert.pem -days 1825 -nodes -subj "/CN=spark.changyan.com"
 ```
 
 ### 3. 启动
@@ -90,8 +84,9 @@ node hotspot-redirect.js
 
 1. 开启电脑移动热点（或让脚本自动开启）
 2. 学生设备连接热点
-3. 在班级资料 App 中打开一份图片/视频资源，确认资源能正常加载且显示为 `downloads/_replace.*` 的内容
-4. 阅读器本地地址：浏览器访问 `http://192.168.137.1:9110`（或本机 `http://127.0.0.1:9110`）
+3. 浏览器访问 `https://spark.changyan.com`
+4. 接受自签名证书警告
+5. 请求被转发到本地 ClassIntra（端口 9110）
 
 ## 开机自启动（推荐）
 
@@ -118,10 +113,7 @@ uninstall-auto-start.bat
 
 ```javascript
 const CONFIG = {
-  interceptDomains: ['download.cycore.cn', 'bj.download.cycore.cn'], // 只拦班级资料资源域名
-  readerHosts: [],              // 资源域名走 443 透传，不导到阅读器
-  downloadHosts: [],
-  passthroughHosts: ['bj.download.cycore.cn', 'download.cycore.cn'],
+  interceptDomains: ['spark.changyan.com', 'ai.changyan.com', 'www.wjx.cn'],
   hotspotIP: '192.168.137.1',   // Windows 热点默认 IP
   dnsPort: 53,
   httpsPort: 443,
@@ -134,20 +126,21 @@ const CONFIG = {
 
 可选字段：
 
-- `readerHosts` — 命中这些 Host 时忽略原路径，统一改写成 `/` 转发到阅读器；当前为空，班级资料资源域名走 443 透传，不导到阅读器
+- `readerHosts` — 命中这些 Host 时忽略原路径，统一改写成 `/` 转发到阅读器（例如把班级资料下载域名 `bj.download.cycore.cn` 导向阅读器首页）
 - `downloadHosts` — 命中时只记录完整 URL 并返回 404，用于排查下载地址（命中时优先于 `readerHosts`）
-- `passthroughHosts` — 443 端口按 SNI 透传（不终止 TLS）的域名，当前为 `bj.download.cycore.cn`、`download.cycore.cn`；装不了 CA 的设备靠它让 HTTPS 资源直连真实 CDN
+- `passthroughHosts` — 443 端口按 SNI 透传（不终止 TLS）的域名，默认 `bj.download.cycore.cn`、`download.cycore.cn`；装不了 CA 的设备靠它让 HTTPS 资源直连真实 CDN
 - `logForwardedQueries` — 设为 `true` 时把未拦截的 DNS 查询也写入日志，用于定位设备访问的域名；排查完应关掉，否则日志增长很快
 
 ### 添加拦截域名
 
-在 `interceptDomains` 数组中添加，子域名自动匹配。当前只保留班级资料资源域名，不再拦截 `spark.changyan.com`、`ai.changyan.com`、`www.wjx.cn`：
+在 `interceptDomains` 数组中添加，子域名自动匹配：
 
 ```javascript
 interceptDomains: [
-  'download.cycore.cn',     // 班级资料下载 CDN
-  'bj.download.cycore.cn',  // 班级资料下载 CDN（北京）
-  'example.com',            // 自定义域名（同时匹配 *.example.com）
+  'spark.changyan.com',    // 畅言智慧课堂
+  'ai.changyan.com',       // 畅言 AI
+  'www.wjx.cn',            // 问卷星
+  'example.com',           // 自定义域名（同时匹配 *.example.com）
 ],
 ```
 
@@ -165,7 +158,7 @@ interceptDomains: [
         └─ 反代到 http://<主机>:<端口>，并剥掉 X-Frame-Options / CSP frame-ancestors
 ```
 
-- `t<端口>-<主机>.spark.changyan.com` 这类跳转子域仍会被 DNS 解析到本机（`spark.changyan.com` 主站本身不再劫持）；证书通配符 SAN（`*.spark.changyan.com`）覆盖该子域，无需额外配置
+- `*.spark.changyan.com` 的 DNS 拦截规则与证书通配符 SAN（`*.spark.changyan.com`）天然覆盖该子域，无需额外配置
 - `*.nip.io` 的 IP 型域名在代理内本地换算，断外网也能跳
 - 跳转 HTML 里注入的 `window.__WS_PORT__` 会被改写成 `443`，WebSocket 升级同样经 443 反代到原站：
   先试原端口，被拒再回退 `+1000` 附属端口（ClassIntra：9001 → 10001）
@@ -241,7 +234,7 @@ ClassIntra 或其他后端服务必须在 `localhost:9110` 上运行。请先启
 - `GET /` 或 `GET /_list` — 列出 `downloads/` 目录里的文件（`GET /?json=1` 返回文件名 JSON 数组）
 - `GET /d/<文件名>` — 以附件（`Content-Disposition: attachment`）形式返回文件
 
-该服务不是透明代理：热点内设备直接访问其他 HTTP 站点时也会落到本机 80 端口。资源域名（`bj.download.cycore.cn` / `download.cycore.cn`）的明文资源请求会被替换函数接管；HTTPS 资源走 443 透传直连真实 CDN。
+该服务不是透明代理：热点内设备直接访问其他 HTTP 站点时也会落到本机 80 端口。因此「把下载域名劫持到阅读器」只对能手动接受证书警告的浏览器/WebView 生效，App 内严格 TLS 的下载仍会失败（证书不受信任）。
 
 ### 80 端口资源替换（图片 / 视频）
 
@@ -249,10 +242,10 @@ ClassIntra 或其他后端服务必须在 `localhost:9110` 上运行。请先启
 （实测 Host `bj.download.cycore.cn`，路径 `/zhkt/…`、`/question/…`，UA 为 `Dalvik/2.1.0 … CB-C8hPro-STU`
 和 `okhttp/5.1.0`）。这类请求会落到本机 80 端口，是唯一能改内容的地方，因此 80 服务内置了替换：
 
-- 判定：Host 为 `bj.download.cycore.cn` / `download.cycore.cn`，且路径以 `/zhkt` 或 `/question` 开头（含 `/zhkt-mdm-service`、`/zhkt-beike`、`/zhkt-student`）；其他路径只要扩展名是图片/视频/音频（如 `/zx-container-client/…jpg`）也按资源处理；`.flv` 已归入视频族（可回退到 `_replace.mp4`）
+- 判定：Host 为 `bj.download.cycore.cn` / `download.cycore.cn`，且路径以 `/zhkt` 或 `/question` 开头（含 `/zhkt-mdm-service`、`/zhkt-beike`、`/zhkt-student`）；其他路径只要扩展名是图片/视频/音频（如 `/zx-container-client/…jpg`）也按资源处理
 - 取值：优先 `downloads/_replace.<扩展名>`，其次 `downloads/` 里同名扩展名文件，最后按扩展名族回退（图片族、视频族、音频族）
 - 响应：按文件真实类型给 `Content-Type`，支持 `Range`（播放器和部分图库会带），日志打 `[RES] RES-hit …`
-- 443 端口按 SNI 分流：`bj.download.cycore.cn` / `download.cycore.cn` **不做 TLS 终止**，ClientHello 里的 SNI 命中就原样透传到真实 CDN（用上游 DNS `223.5.5.5` 解析，`[PASS] … -> ip:443`）；其余域名走本地证书终止（跳转子域 / 阅读器本地 9110）
+- 443 端口按 SNI 分流：`bj.download.cycore.cn` / `download.cycore.cn` **不做 TLS 终止**，ClientHello 里的 SNI 命中就原样透传到真实 CDN（用上游 DNS `223.5.5.5` 解析，`[PASS] … -> ip:443`）；其余域名仍走本地证书终止（阅读器 / 跳转子域）
 - 透传的原因：现场平板装不了 CA，严格 TLS 的下载一旦被本地证书拦截就是 `certificate unknown`，资源下载直接失败并弹「资源预览失败」；透传后 HTTPS 资源能正常从真实服务器加载，同时 DNS 仍把域名指向本机，80 端口明文资源替换继续生效
 - 首次启动若 `downloads/_replace.png` 不存在，会自动生成一张占位图（内置 PNG 编码，无第三方依赖）
 
