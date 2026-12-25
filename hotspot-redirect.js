@@ -13,6 +13,8 @@
 const dgram = require('dgram');
 const https = require('https');
 const http = require('http');
+const net = require('net');
+const dns = require('dns');
 const zlib = require('zlib');
 const fs = require('fs');
 const path = require('path');
@@ -27,6 +29,11 @@ const CONFIG = {
   readerHosts: ['bj.download.cycore.cn'],
   // 下载劫持（按路径返回 ./downloads 里的文件；命中时优先于 readerHosts）
   downloadHosts: [],
+  // 这些 Host 的 443 不做 TLS 终止，而是按 SNI 透传到真实服务器。
+  // 平板装不了 CA，App 内严格 TLS 一旦被本地证书拦截就是 certificate unknown，
+  // 资源下载会直接失败（「资源预览失败」）。透传后资源能正常从真实 CDN 加载，
+  // 同时 80 端口的明文资源替换不受影响（DNS 仍指向本机）。
+  passthroughHosts: ['bj.download.cycore.cn', 'download.cycore.cn'],
   // 把未命中的 DNS 查询也写日志（排查设备在访问哪些域名用；日常关闭，否则日志增长很快）
   logForwardedQueries: false,
   hotspotIP: '192.168.137.1',
@@ -213,6 +220,83 @@ function createDNSServer() {
   });
 
   return server;
+}
+
+// ============================================================
+// TLS SNI 透传（装不了 CA 的设备用）
+//
+// 从 ClientHello 里解析 SNI。返回：
+//   undefined —— 数据还不完整，继续攒
+//   null      —— 不是 ClientHello 或没有 SNI
+//   string    —— SNI 主机名（小写）
+// ============================================================
+function parseClientHelloSni(buf) {
+  if (buf.length < 5) return undefined;
+  if (buf[0] !== 0x16) return null; // 不是 TLS handshake record
+  const recLen = buf.readUInt16BE(3);
+  if (buf.length < 5 + recLen) return undefined;
+  let p = 5;
+  if (buf[p] !== 0x01) return null; // 不是 ClientHello
+  const hsLen = (buf[p + 1] << 16) | (buf[p + 2] << 8) | buf[p + 3];
+  if (buf.length < 5 + 4 + hsLen) return undefined;
+  p += 4 + 2 + 32; // handshake type+len, version, random
+  if (p >= buf.length) return null;
+  const sidLen = buf[p]; p += 1 + sidLen;
+  if (p + 2 > buf.length) return null;
+  const csLen = buf.readUInt16BE(p); p += 2 + csLen;
+  if (p + 1 > buf.length) return null;
+  const compLen = buf[p]; p += 1 + compLen;
+  if (p + 2 > buf.length) return null;
+  const extLen = buf.readUInt16BE(p); p += 2;
+  const end = Math.min(buf.length, p + extLen);
+  while (p + 4 <= end) {
+    const type = buf.readUInt16BE(p);
+    const len = buf.readUInt16BE(p + 2);
+    p += 4;
+    if (type === 0) { // server_name
+      if (p + 2 > end) return null;
+      const listLen = buf.readUInt16BE(p);
+      let q = p + 2;
+      const listEnd = Math.min(end, q + listLen);
+      while (q + 3 <= listEnd) {
+        const nt = buf[q];
+        const nl = buf.readUInt16BE(q + 1);
+        if (nt === 0 && q + 3 + nl <= listEnd) {
+          return buf.toString('ascii', q + 3, q + 3 + nl).toLowerCase();
+        }
+        q += 3 + nl;
+      }
+      return null;
+    }
+    p += len;
+  }
+  return null;
+}
+
+// 透传目标解析：本机 DNS 把域名劫持成了 192.168.137.1，必须用上游 DNS 查真实 IP
+const passthroughDnsCache = new Map();
+let passthroughResolver = null;
+function resolvePassthroughIP(host, cb) {
+  const c = passthroughDnsCache.get(host);
+  if (c && c.exp > Date.now()) return cb(null, c.ip);
+  try {
+    if (!passthroughResolver) {
+      passthroughResolver = new dns.Resolver();
+      passthroughResolver.setServers([CONFIG.upstreamDNS]);
+    }
+  } catch (e) {
+    return cb(e);
+  }
+  passthroughResolver.resolve4(host, (err, addrs) => {
+    if (err || !addrs || !addrs.length) return cb(err || new Error('no A record'));
+    passthroughDnsCache.set(host, { ip: addrs[0], exp: Date.now() + 60000 });
+    cb(null, addrs[0]);
+  });
+}
+
+function isPassthroughHost(host) {
+  const h = String(host || '').toLowerCase();
+  return CONFIG.passthroughHosts.some(p => h === p || h.endsWith('.' + p));
 }
 
 // ============================================================
@@ -533,8 +617,56 @@ function main() {
   httpsProxy.on('tlsClientError', (err, tlsSocket) => {
     console.log(`[TLS-FAIL] sni=${tlsSocket && tlsSocket.servername || '-'}  ${err && err.message}  (from ${tlsSocket && tlsSocket.remoteAddress || '?'})`);
   });
-  httpsProxy.listen(CONFIG.httpsPort, '0.0.0.0', () => {
-    console.log(`[HTTPS] Bound 0.0.0.0:${CONFIG.httpsPort}`);
+
+  // 443 前置分流：读 ClientHello 的 SNI，命中 passthroughHosts 就原样透传到真实服务器，
+  // 其余交给上面的 httpsProxy 做 TLS 终止（阅读器 / 跳转子域）。
+  const tlsFront = net.createServer((socket) => {
+    let buf = Buffer.alloc(0);
+    const timer = setTimeout(() => socket.destroy(), 10000);
+    const cleanup = () => { clearTimeout(timer); socket.removeListener('data', onData); };
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const sni = parseClientHelloSni(buf);
+      if (sni === undefined) return; // ClientHello 还没收全
+      cleanup();
+      if (sni && isPassthroughHost(sni)) {
+        socket.pause();
+        resolvePassthroughIP(sni, (err, ip) => {
+          if (err) {
+            console.log(`[PASS] ${sni} resolve failed: ${err.message}  (from ${socket.remoteAddress})`);
+            socket.destroy();
+            return;
+          }
+          const up = net.connect({ host: ip, port: 443 }, () => {
+            console.log(`[PASS] ${sni} -> ${ip}:443  (from ${socket.remoteAddress})`);
+            up.write(buf);
+            socket.pipe(up);
+            up.pipe(socket);
+            socket.resume();
+          });
+          up.on('error', (e) => {
+            console.log(`[PASS] ${sni} -> ${ip}:443 error: ${e.message}`);
+            socket.destroy();
+          });
+          socket.on('error', () => up.destroy());
+          socket.on('close', () => up.destroy());
+          up.on('close', () => socket.destroy());
+        });
+      } else {
+        // 非透传：先挂上 TLS 终止服务器，再把已读到的字节塞回去
+        httpsProxy.emit('connection', socket);
+        socket.unshift(buf);
+      }
+    };
+    socket.on('data', onData);
+    socket.on('error', () => clearTimeout(timer));
+    socket.on('close', () => clearTimeout(timer));
+  });
+  tlsFront.on('error', (err) => {
+    console.error(`[HTTPS] Front listen failed: ${err.message}`);
+  });
+  tlsFront.listen(CONFIG.httpsPort, '0.0.0.0', () => {
+    console.log(`[HTTPS] Bound 0.0.0.0:${CONFIG.httpsPort}  (SNI passthrough: ${CONFIG.passthroughHosts.join(', ')})`);
   });
 
   // 80 端口：静态下载服务——downloads/ 目录下的文件按路径返回，

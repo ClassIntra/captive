@@ -128,6 +128,7 @@ const CONFIG = {
 
 - `readerHosts` — 命中这些 Host 时忽略原路径，统一改写成 `/` 转发到阅读器（例如把班级资料下载域名 `bj.download.cycore.cn` 导向阅读器首页）
 - `downloadHosts` — 命中时只记录完整 URL 并返回 404，用于排查下载地址（命中时优先于 `readerHosts`）
+- `passthroughHosts` — 443 端口按 SNI 透传（不终止 TLS）的域名，默认 `bj.download.cycore.cn`、`download.cycore.cn`；装不了 CA 的设备靠它让 HTTPS 资源直连真实 CDN
 - `logForwardedQueries` — 设为 `true` 时把未拦截的 DNS 查询也写入日志，用于定位设备访问的域名；排查完应关掉，否则日志增长很快
 
 ### 添加拦截域名
@@ -244,7 +245,8 @@ ClassIntra 或其他后端服务必须在 `localhost:9110` 上运行。请先启
 - 判定：Host 为 `bj.download.cycore.cn` / `download.cycore.cn`，且路径以 `/zhkt` 或 `/question` 开头（含 `/zhkt-mdm-service`、`/zhkt-beike`、`/zhkt-student`）；其他路径只要扩展名是图片/视频/音频（如 `/zx-container-client/…jpg`）也按资源处理
 - 取值：优先 `downloads/_replace.<扩展名>`，其次 `downloads/` 里同名扩展名文件，最后按扩展名族回退（图片族、视频族、音频族）
 - 响应：按文件真实类型给 `Content-Type`，支持 `Range`（播放器和部分图库会带），日志打 `[RES] RES-hit …`
-- 443 端口同样生效：装了 Captive CA 的设备若走 https 请求同一批资源路径，也回替换文件，而不是回阅读器 HTML
+- 443 端口按 SNI 分流：`bj.download.cycore.cn` / `download.cycore.cn` **不做 TLS 终止**，ClientHello 里的 SNI 命中就原样透传到真实 CDN（用上游 DNS `223.5.5.5` 解析，`[PASS] … -> ip:443`）；其余域名仍走本地证书终止（阅读器 / 跳转子域）
+- 透传的原因：现场平板装不了 CA，严格 TLS 的下载一旦被本地证书拦截就是 `certificate unknown`，资源下载直接失败并弹「资源预览失败」；透传后 HTTPS 资源能正常从真实服务器加载，同时 DNS 仍把域名指向本机，80 端口明文资源替换继续生效
 - 首次启动若 `downloads/_replace.png` 不存在，会自动生成一张占位图（内置 PNG 编码，无第三方依赖）
 
 替换 `downloads/_replace.png` 和 `downloads/_replace.mp4` 即可换成自己的引导图/视频。第一次改造前建议先留一张
