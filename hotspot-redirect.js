@@ -691,7 +691,7 @@ function main() {
     '.txt': 'text/plain; charset=utf-8', '.json': 'application/json',
     '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
     '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
-    '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4',
+    '.mp4': 'video/mp4', '.flv': 'video/x-flv', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4',
     '.pdf': 'application/pdf',
   };
 
@@ -712,7 +712,7 @@ function main() {
   // （Android 的 BitmapFactory/ExoPlayer 都是按文件头嗅探类型，不看 URL 后缀）
   const EXT_FAMILY = {
     image: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'],
-    video: ['.mp4', '.ts', '.m3u8'],
+    video: ['.mp4', '.flv', '.ts', '.m3u8'],
     audio: ['.mp3', '.m4a'],
   };
   function familyOf(ext) {

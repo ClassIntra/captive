@@ -44,6 +44,7 @@
   （计划任务会话里 `Get-CimInstance` / `Get-NetTCPConnection` / `TcpClient` 都会假失败），
   启动逻辑整体移到 `start-captive.ps1`（bat 里 `call :label` + `exit /b` 会提前结束整个批处理）
 - 下载域名改写与 80 端口文件分发：`readerHosts` 把 `bj.download.cycore.cn` 等下载域名的任意路径改写成 `/` 转发到阅读器首页；TCP 80 提供 `downloads/` 列表与附件下载（仅限回环与热点子网），`?json=1` 供阅读器轮询；`logForwardedQueries` 默认关闭，排查时再打开未命中查询日志
+- 80 端口资源替换补 `.flv`：加入 `MIME` 与 `EXT_FAMILY.video`，命中 `.flv` 时没有 `_replace.flv` 会回退到 `_replace.mp4`
 - 443 端口按 SNI 透传下载域名（`passthroughHosts`，默认 `bj.download.cycore.cn` / `download.cycore.cn`）：从 ClientHello 解析 SNI，命中即原样转发到真实 CDN（上游 DNS `223.5.5.5` 解析），不做 TLS 终止。现场平板装不了 CA，严格 TLS 的下载被本地证书拦截就是 `certificate unknown`、弹「资源预览失败」；透传后 HTTPS 资源能正常加载，80 端口明文资源替换继续生效
   - 2026-12-25 现场验证：平板（`192.168.137.129`）点开原图时日志为 `[PASS] bj.download.cycore.cn -> 117.66.33.167:443`，`bj.download` 的 `[TLS-FAIL]` 归零，原图正常显示、不再弹预览失败
 
