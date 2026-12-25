@@ -30,6 +30,6 @@ echo [5/5] Verify ...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0verify-captive.ps1"
 
 echo.
-echo Done. Phone: connect hotspot "mopen" -^> open https://spark.changyan.com
+echo Done. ClassStudy resources use 80 replacement; reader: http://192.168.137.1:9110
 echo Log: logs\service.log
 pause

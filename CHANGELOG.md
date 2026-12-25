@@ -47,6 +47,10 @@
 - 443 端口按 SNI 透传下载域名（`passthroughHosts`，默认 `bj.download.cycore.cn` / `download.cycore.cn`）：从 ClientHello 解析 SNI，命中即原样转发到真实 CDN（上游 DNS `223.5.5.5` 解析），不做 TLS 终止。现场平板装不了 CA，严格 TLS 的下载被本地证书拦截就是 `certificate unknown`、弹「资源预览失败」；透传后 HTTPS 资源能正常加载，80 端口明文资源替换继续生效
   - 2026-12-25 现场验证：平板（`192.168.137.129`）点开原图时日志为 `[PASS] bj.download.cycore.cn -> 117.66.33.167:443`，`bj.download` 的 `[TLS-FAIL]` 归零，原图正常显示、不再弹预览失败
 
+- 只保留班级资料（`com.iflytek.classstudy`）资源域名：`interceptDomains` 改为 `download.cycore.cn` / `bj.download.cycore.cn`，移除 `spark.changyan.com`、`ai.changyan.com`、`www.wjx.cn` 主站劫持（DNS 仅继续放行阅读器 `t<端口>-<主机>.spark.changyan.com` 跳转子域）；`readerHosts` 清空，不再把资源域名导到阅读器
+- 80 端口资源替换补 `.flv`：加入 `MIME` 与 `EXT_FAMILY.video`，命中 `.flv` 时没有 `_replace.flv` 会回退到 `_replace.mp4`
+- `verify-captive.ps1` 改为校验班级资料链路：`bj.download.cycore.cn` DNS 拦截、80 端口 `/zhkt/a.jpg` 返回 200、443 透传真实 CDN（真实证书校验通过）
+
 ### 修复
 - 阅读器跳转在切网后失效：点击时先探测是否仍在热点内——在则走跳转子域全屏 iframe，
   已切网则全屏 iframe 直接内嵌原始地址，并把 nip.io 域名就地换成字面 IP（不再依赖公网 DNS）。
